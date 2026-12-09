@@ -73,6 +73,8 @@ Return STRICT JSON only, no prose, no code fences:
  "reply":"only when dataset is null: a short reply saying what you CAN pull"}
 
 RULES:
+- Use the FEWEST filters that answer the question. Map each distinct concept to exactly ONE filter, and never add a filter the user did not name (above all org or businessLine). All filters are ANDed, so an extra one silently zeroes the count.
+- A country or city is ONE location filter — pick workCountries, else sites, else entities — never org/businessLine, and never two location filters at once. e.g. "CX in Bahrain" = departments:["Customer Experience"], workCountries:["Bahrain"], nothing else.
 - roster: set "fields" (default ${JSON.stringify(ROSTER_DEFAULT_FIELDS)}). For "by X" / "breakdown" / "per X" / "how many in each", set "groupBy" (only the group + count is returned).
 - turnover: set "view" (default "summary"); use "leavers" for "who left".
 - headcount: set "asOf" for a past month ("2026-MM"), else null for current.
@@ -114,6 +116,12 @@ async function rosterResult(plan, filters, dropped, isAdmin) {
   const notes = [];
   if (dropped.length) notes.push(`Ignored unknown filters: ${dropped.join(', ')}`);
   if (res.sensitiveDenied) notes.push('Salary columns hidden (admin only).');
+  if (res.count === 0) {
+    const n = Object.keys(filters).length;
+    notes.push(n > 1
+      ? `0 people match all ${n} filters at once — the combination is likely too narrow (filters are ANDed). Try removing one.`
+      : '0 people match that filter — check the spelling or value.');
+  }
   const source = `Zelt live roster index · index ${res.indexAgeMinutes}m old`;
 
   if (plan.groupBy && GROUP_FIELDS.includes(plan.groupBy)) {

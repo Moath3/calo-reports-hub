@@ -1,6 +1,7 @@
-// Read-only data assistant. Ask in plain language; the server turns it into a Zelt
-// query plan and returns the real rows (salary admin-only). Push a result to a new
-// report, an Excel file, or a Google Sheet. No writes to Zelt.
+// Conversational data assistant. The server runs a tool-calling agent over live
+// Zelt (every number computed server-side, salary admin-only); each assistant turn
+// comes back as a message plus the result tables it pulled. Export any table to a
+// report, Excel, or a Google Sheet. No writes to Zelt.
 import { useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../utils/api';
@@ -9,9 +10,9 @@ import { Btn, Icon } from '../components/ui';
 
 const SUGGESTIONS = [
   'How many staff in Luqmat by department?',
-  'Headcount now',
-  'Leave balances by business line',
-  'Who left in the last 12 months?',
+  'Compare CX headcount in Bahrain vs Kuwait',
+  'Who has the most annual leave in KSA?',
+  'Turnover over the last 12 months',
 ];
 
 const filterChips = (filters = {}) =>
@@ -42,15 +43,14 @@ function buildReportData(r) {
 export default function AssistantPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [messages, setMessages] = useState([]); // {role, content}
+  const [messages, setMessages] = useState([]); // { role, content, results? }
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState(null);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState('');
   const endRef = useRef(null);
 
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, result]);
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, loading]);
 
   async function ask(q) {
     const question = (q ?? input).trim();
@@ -61,13 +61,7 @@ export default function AssistantPage() {
     setLoading(true);
     try {
       const r = await api.assistantQuery(question, history);
-      if (r.reply) {
-        setMessages((m) => [...m, { role: 'assistant', content: r.reply }]);
-        setResult(null);
-      } else {
-        setMessages((m) => [...m, { role: 'assistant', content: r.interpreted?.note || `${r.total} row(s)` }]);
-        setResult(r);
-      }
+      setMessages((m) => [...m, { role: 'assistant', content: r.message || '', results: r.results || [] }]);
     } catch (e) {
       const msg = e?.message || 'Something went wrong.';
       setMessages((m) => [...m, { role: 'assistant', content: msg }]);
@@ -75,8 +69,7 @@ export default function AssistantPage() {
     } finally { setLoading(false); }
   }
 
-  async function toReport() {
-    if (!result) return;
+  async function toReport(result) {
     setBusy('report'); setErr('');
     try {
       const { id } = await api.createReport({ title: titleFor(result), reportData: buildReportData(result), reportType: 'assistant' });
@@ -84,8 +77,7 @@ export default function AssistantPage() {
     } catch (e) { setErr(e.message); } finally { setBusy(''); }
   }
 
-  async function toExcel() {
-    if (!result) return;
+  async function toExcel(result) {
     setBusy('excel'); setErr('');
     try {
       const ExcelJS = (await import('exceljs')).default;
@@ -105,8 +97,7 @@ export default function AssistantPage() {
     } catch (e) { setErr(e.message); } finally { setBusy(''); }
   }
 
-  async function toSheet() {
-    if (!result) return;
+  async function toSheet(result) {
     const url = window.prompt('Paste the Google Sheet link to append these rows to.\nShare it with the service account (Editor) first.');
     if (!url) return;
     setBusy('sheet'); setErr('');
@@ -116,7 +107,69 @@ export default function AssistantPage() {
     } catch (e) { setErr(e.message); } finally { setBusy(''); }
   }
 
-  const i = result?.interpreted;
+  function ResultCard({ result }) {
+    const i = result.interpreted;
+    return (
+      <div style={{ marginTop: 10, background: '#fff', border: '1px solid var(--ink-200)', borderRadius: 14, overflow: 'hidden' }}>
+        <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--ink-100)', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12 }}>
+          <span style={{ background: 'var(--ink-900)', color: '#fff', borderRadius: 'var(--r-pill)', padding: '3px 10px', fontWeight: 700 }}>{i?.dataset}</span>
+          {filterChips(i?.filters).map((c) => (
+            <span key={c} style={{ background: 'var(--ink-50)', color: 'var(--ink-700)', borderRadius: 'var(--r-pill)', padding: '3px 10px' }}>{c}</span>
+          ))}
+          {i?.groupBy && <span style={{ background: 'var(--calo-50)', color: 'var(--calo-800)', borderRadius: 'var(--r-pill)', padding: '3px 10px' }}>by {i.groupBy}</span>}
+          {i?.view && i.view !== 'summary' && <span style={{ background: 'var(--calo-50)', color: 'var(--calo-800)', borderRadius: 'var(--r-pill)', padding: '3px 10px' }}>{i.view}</span>}
+        </div>
+
+        {result.summary?.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, padding: '10px 14px', borderBottom: '1px solid var(--ink-100)' }}>
+            {result.summary.map((s) => (
+              <div key={s.label} style={{ minWidth: 100 }}>
+                <div style={{ fontSize: 11, color: 'var(--ink-500)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>{s.label}</div>
+                <div style={{ fontSize: 19, fontWeight: 800, color: 'var(--ink-900)' }}>{s.value}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {result.notes?.length > 0 && (
+          <div style={{ padding: '7px 14px', background: '#FFFBEB', borderBottom: '1px solid var(--ink-100)', fontSize: 12, color: '#92400E' }}>
+            {result.notes.map((n, k) => <div key={k}>⚠ {n}</div>)}
+          </div>
+        )}
+
+        <div style={{ overflowX: 'auto', maxHeight: 360 }}>
+          <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>
+            <thead>
+              <tr>{result.columns.map((c) => (
+                <th key={c.key} style={{ textAlign: 'left', padding: '8px 14px', borderBottom: '2px solid var(--ink-100)', color: 'var(--ink-500)', fontWeight: 700, whiteSpace: 'nowrap', position: 'sticky', top: 0, background: '#fff' }}>{c.label}</th>
+              ))}</tr>
+            </thead>
+            <tbody>
+              {result.rows.map((row, ri) => (
+                <tr key={ri} style={{ background: ri % 2 ? '#fff' : 'var(--ink-25, #FAFAFA)' }}>
+                  {result.columns.map((c) => (
+                    <td key={c.key} style={{ padding: '7px 14px', borderBottom: '1px solid var(--ink-50)', whiteSpace: 'nowrap' }}>{String(row[c.key] ?? '')}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div style={{ padding: '10px 14px', borderTop: '1px solid var(--ink-100)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ fontSize: 12, color: 'var(--ink-500)' }}>
+            Source: {result.source}{result.capped && <span> · showing first {result.rows.length} of {result.total}</span>}
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Btn size="sm" variant="secondary" icon="FileText" onClick={() => toReport(result)} disabled={!!busy}>{busy === 'report' ? '…' : 'To report'}</Btn>
+            <Btn size="sm" variant="secondary" icon="Download" onClick={() => toExcel(result)} disabled={!!busy}>{busy === 'excel' ? '…' : 'Excel'}</Btn>
+            <Btn size="sm" variant="secondary" icon="Sheet" onClick={() => toSheet(result)} disabled={!!busy}>{busy === 'sheet' ? '…' : 'Google Sheet'}</Btn>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ maxWidth: 1000, margin: '0 auto', padding: '0 16px' }}>
       <div style={{ padding: '20px 0 12px' }}>
@@ -124,117 +177,56 @@ export default function AssistantPage() {
           <Icon name="Sparkles" size={22} color="var(--calo-500)" /> Data Assistant
         </h1>
         <p style={{ color: 'var(--ink-500)', margin: '6px 0 0', fontSize: 14 }}>
-          Ask for live Zelt people data in plain language. Read-only, every answer carries its source.
+          Ask about live Zelt people data in plain language. It can follow up, compare, rank, and explain. Every number is computed from Zelt.
           {user?.role !== 'admin' && ' Salary figures are hidden for your role.'}
         </p>
       </div>
 
-      {/* Ask box */}
-      <div style={{ background: '#fff', border: '1px solid var(--ink-200)', borderRadius: 'var(--r-lg, 16px)', padding: 14 }}>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') ask(); }}
-            placeholder="e.g. active headcount in KSA by department"
-            style={{ flex: 1, padding: '11px 14px', borderRadius: 'var(--r-pill)', border: '1px solid var(--ink-200)', fontSize: 14, fontFamily: 'inherit', outline: 'none' }}
-          />
-          <Btn onClick={() => ask()} disabled={loading || !input.trim()} icon="Send">{loading ? 'Asking…' : 'Ask'}</Btn>
-        </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
-          {SUGGESTIONS.map((s) => (
-            <button key={s} onClick={() => ask(s)} disabled={loading}
-              style={{ background: 'var(--calo-50)', color: 'var(--calo-800)', border: '1px solid var(--calo-100)', borderRadius: 'var(--r-pill)', padding: '6px 12px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>
-              {s}
-            </button>
-          ))}
-        </div>
+      {/* Transcript */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {messages.map((m, k) => (
+          m.role === 'user' ? (
+            <div key={k} style={{ alignSelf: 'flex-end', maxWidth: '85%', background: 'var(--calo-500)', color: '#fff', borderRadius: 14, padding: '9px 14px', fontSize: 14 }}>{m.content}</div>
+          ) : (
+            <div key={k} style={{ alignSelf: 'stretch' }}>
+              {m.content && (
+                <div style={{ maxWidth: '92%', background: '#fff', color: 'var(--ink-800)', border: '1px solid var(--ink-200)', borderRadius: 14, padding: '10px 14px', fontSize: 14, whiteSpace: 'pre-wrap' }}>{m.content}</div>
+              )}
+              {(m.results || []).map((r, ri) => <ResultCard key={ri} result={r} />)}
+            </div>
+          )
+        ))}
+        {loading && <div style={{ alignSelf: 'flex-start', color: 'var(--ink-400)', fontSize: 13, padding: '4px 2px' }}>Thinking…</div>}
+        <div ref={endRef} />
       </div>
 
       {err && (
         <div style={{ marginTop: 12, background: '#FDF3F3', border: '1px solid #F5D5D5', color: 'var(--danger)', borderRadius: 12, padding: '10px 14px', fontSize: 13 }}>{err}</div>
       )}
 
-      {/* Result */}
-      {result && (
-        <div style={{ marginTop: 16, background: '#fff', border: '1px solid var(--ink-200)', borderRadius: 'var(--r-lg, 16px)', overflow: 'hidden' }}>
-          <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--ink-100)' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 12 }}>
-              <span style={{ background: 'var(--ink-900)', color: '#fff', borderRadius: 'var(--r-pill)', padding: '3px 10px', fontWeight: 700 }}>{i?.dataset}</span>
-              {filterChips(i?.filters).map((c) => (
-                <span key={c} style={{ background: 'var(--ink-50)', color: 'var(--ink-700)', borderRadius: 'var(--r-pill)', padding: '3px 10px' }}>{c}</span>
-              ))}
-              {i?.groupBy && <span style={{ background: 'var(--calo-50)', color: 'var(--calo-800)', borderRadius: 'var(--r-pill)', padding: '3px 10px' }}>by {i.groupBy}</span>}
-              {i?.view && i.view !== 'summary' && <span style={{ background: 'var(--calo-50)', color: 'var(--calo-800)', borderRadius: 'var(--r-pill)', padding: '3px 10px' }}>{i.view}</span>}
-            </div>
-            {i?.note && <p style={{ margin: '8px 0 0', color: 'var(--ink-500)', fontSize: 13 }}>Read as: {i.note}</p>}
-          </div>
-
-          {/* Summary chips */}
-          {result.summary?.length > 0 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, padding: '12px 16px', borderBottom: '1px solid var(--ink-100)' }}>
-              {result.summary.map((s) => (
-                <div key={s.label} style={{ minWidth: 110 }}>
-                  <div style={{ fontSize: 11, color: 'var(--ink-500)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>{s.label}</div>
-                  <div style={{ fontSize: 20, fontWeight: 800, color: 'var(--ink-900)' }}>{s.value}</div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Notes */}
-          {result.notes?.length > 0 && (
-            <div style={{ padding: '8px 16px', background: '#FFFBEB', borderBottom: '1px solid var(--ink-100)', fontSize: 12.5, color: '#92400E' }}>
-              {result.notes.map((n, k) => <div key={k}>⚠ {n}</div>)}
-            </div>
-          )}
-
-          {/* Table */}
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 13 }}>
-              <thead>
-                <tr>{result.columns.map((c) => (
-                  <th key={c.key} style={{ textAlign: 'left', padding: '9px 14px', borderBottom: '2px solid var(--ink-100)', color: 'var(--ink-500)', fontWeight: 700, whiteSpace: 'nowrap', position: 'sticky', top: 0, background: '#fff' }}>{c.label}</th>
-                ))}</tr>
-              </thead>
-              <tbody>
-                {result.rows.map((row, ri) => (
-                  <tr key={ri} style={{ background: ri % 2 ? '#fff' : 'var(--ink-25, #FAFAFA)' }}>
-                    {result.columns.map((c) => (
-                      <td key={c.key} style={{ padding: '8px 14px', borderBottom: '1px solid var(--ink-50)', whiteSpace: 'nowrap' }}>{String(row[c.key] ?? '')}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Footer: source + exports */}
-          <div style={{ padding: '12px 16px', borderTop: '1px solid var(--ink-100)', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ fontSize: 12, color: 'var(--ink-500)' }}>
-              Source: {result.source}
-              {result.capped && <span> · showing first {result.rows.length} of {result.total}</span>}
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <Btn size="sm" variant="secondary" icon="FileText" onClick={toReport} disabled={!!busy}>{busy === 'report' ? '…' : 'To report'}</Btn>
-              <Btn size="sm" variant="secondary" icon="Download" onClick={toExcel} disabled={!!busy}>{busy === 'excel' ? '…' : 'Excel'}</Btn>
-              <Btn size="sm" variant="secondary" icon="Sheet" onClick={toSheet} disabled={!!busy}>{busy === 'sheet' ? '…' : 'Google Sheet'}</Btn>
-            </div>
-          </div>
+      {/* Ask box */}
+      <div style={{ position: 'sticky', bottom: 0, background: 'var(--bg, #F4F5F3)', paddingTop: 12, paddingBottom: 12, marginTop: 12 }}>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') ask(); }}
+            placeholder="Ask anything about Zelt people data…"
+            style={{ flex: 1, padding: '12px 15px', borderRadius: 'var(--r-pill)', border: '1px solid var(--ink-200)', fontSize: 14, fontFamily: 'inherit', outline: 'none', background: '#fff' }}
+          />
+          <Btn onClick={() => ask()} disabled={loading || !input.trim()} icon="Send">{loading ? 'Asking…' : 'Ask'}</Btn>
         </div>
-      )}
-
-      {/* Transcript */}
-      {messages.length > 0 && (
-        <div style={{ marginTop: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {messages.map((m, k) => (
-            <div key={k} style={{ alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start', maxWidth: '85%', background: m.role === 'user' ? 'var(--calo-500)' : '#fff', color: m.role === 'user' ? '#fff' : 'var(--ink-800)', border: m.role === 'user' ? 'none' : '1px solid var(--ink-200)', borderRadius: 14, padding: '8px 13px', fontSize: 13.5 }}>
-              {m.content}
-            </div>
-          ))}
-          <div ref={endRef} />
-        </div>
-      )}
+        {messages.length === 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+            {SUGGESTIONS.map((s) => (
+              <button key={s} onClick={() => ask(s)} disabled={loading}
+                style={{ background: 'var(--calo-50)', color: 'var(--calo-800)', border: '1px solid var(--calo-100)', borderRadius: 'var(--r-pill)', padding: '6px 12px', fontSize: 12.5, fontWeight: 600, cursor: 'pointer' }}>
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

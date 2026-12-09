@@ -4,25 +4,20 @@
 import { Router } from "express";
 import { requireAuth } from "../middleware/auth.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { planQuery, runPlan } from "../services/assistantService.js";
+import { runAgent } from "../services/assistantService.js";
 import { appendToSheet } from "../services/googleSheets.js";
 
 const router = Router();
 
 router.post("/query", requireAuth, asyncHandler(async (req, res) => {
   const isAdmin = req.user?.role === "admin";
-  const { question = "", history = [], plan: given } = req.body || {};
+  const { question = "", history = [] } = req.body || {};
   try {
-    const plan = given && typeof given === "object" && "dataset" in given ? given : await planQuery(question, history, isAdmin);
-    if (!plan.dataset) {
-      return res.json({ ok: true, interpreted: plan, reply: plan.reply || "I pull live Zelt people data — ask for a roster list, a headcount, a breakdown (\"by business line\"), leave balances, or turnover." });
-    }
-    const data = await runPlan(plan, isAdmin);
-    res.json({ ok: true, interpreted: plan, ...data });
+    const out = await runAgent({ question, history, isAdmin });
+    res.json({ ok: true, ...out });
   } catch (e) {
     if (e.code === "INDEX_BUILDING") return res.status(503).json({ error: e.message, building: true });
     if (e.code === "NO_AI") return res.status(501).json({ error: e.message });
-    if (e.code === "NO_PLAN" || e.code === "NO_DATASET") return res.status(422).json({ error: e.message });
     throw e;
   }
 }));

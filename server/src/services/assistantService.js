@@ -4,7 +4,7 @@
 // admin-only because the plan runs through runReport's own role scrub.
 import { runReport, runHeadcount, getDimensions } from './zeltReport.js';
 import { getMobility } from './zeltMobility.js';
-import { callAI, extractJSON, getAvailableProviders } from './aiService.js';
+import { callAI, extractJSON, getAvailableProviders, anthropicMessages, getModelIds } from './aiService.js';
 
 const DATASETS = {
   roster: 'People roster — any list/count of staff, with filters, grouping, leave balances, and (admin only) salary. Use for "who / how many" people questions.',
@@ -130,7 +130,20 @@ async function rosterResult(plan, filters, dropped, isAdmin) {
     return { columns: cols([plan.groupBy, 'count']), rows, total: groups.length, capped,
       summary: [{ label: 'Total', value: res.count }], source, asOf: res.generatedAt, notes };
   }
-  const { rows, capped } = cap(res.rows);
+  let listed = res.rows;
+  if (plan.sort && plan.sort.field) {
+    const f = plan.sort.field, dir = plan.sort.dir === 'asc' ? 1 : -1;
+    listed = [...listed].sort((a, b) => {
+      const av = a[f], bv = b[f];
+      if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir;
+      return String(av ?? '').localeCompare(String(bv ?? '')) * dir;
+    });
+  }
+  if (Number.isFinite(plan.limit) && plan.limit > 0) {
+    listed = listed.slice(0, plan.limit);
+    notes.push(`Top ${plan.limit}${plan.sort?.field ? ` by ${plan.sort.field}` : ''} of ${res.count}.`);
+  }
+  const { rows, capped } = cap(listed);
   return { columns: cols(res.fields), rows, total: res.count, capped,
     summary: summaryFromAgg(res.aggregates), source, asOf: res.generatedAt, notes };
 }
@@ -173,4 +186,107 @@ async function turnoverResult(plan, filters, dropped) {
   // summary view: the totals object as metric/value rows
   const rows = Object.entries(m.totals || {}).map(([metric, value]) => ({ metric, value: fmt(value) }));
   return { columns: cols(['metric', 'value']), rows, total: rows.length, capped: false, summary, source, asOf, notes };
+}
+
+// ---- Conversational agent (tool-calling) ----------------------------------
+// The model converses and calls query_people when it needs figures; runPlan
+// executes deterministically so every number comes from Zelt, not the model.
+const AGENT_MAX_TURNS = 5;
+const TOOL_ROWS_TO_MODEL = 40;
+
+function agentTool(isAdmin) {
+  return {
+    name: 'query_people',
+    description:
+      'Query LIVE CALO people data from Zelt and get exact rows back. '
+      + 'datasets: "roster" (list or count staff; filter, groupBy, leave balances'
+      + (isAdmin ? ', salary' : '') + '); "headcount" (clean official count, optional past month via asOf); '
+      + '"turnover" (leavers / turnover % / breakdowns, rolling 12 months). '
+      + 'All filters are ANDed — use the fewest that capture the question. Every figure you report must come from a result of this tool.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        dataset: { type: 'string', enum: ['roster', 'headcount', 'turnover'] },
+        filters: { type: 'object', description: 'Arrays of EXACT dimension values. Keys: entities, departments, businessLines, orgs, jobFamilies, workCountries, sites. A location is ONE of these, never two at once.' },
+        fields: { type: 'array', items: { type: 'string' }, description: 'roster columns, e.g. name, jobTitle, department, entity, businessLine, org, accountStatus, annualBalance, compensatoryBalance' + (isAdmin ? ', salaryMonthly, currency' : '') },
+        groupBy: { type: 'string', enum: GROUP_FIELDS, description: 'roster: return only each group + its count' },
+        view: { type: 'string', enum: ['summary', 'leavers', 'byOrg', 'byBusinessLine', 'byDept'], description: 'turnover view' },
+        asOf: { type: 'string', description: 'headcount: a 2026 month "2026-MM"' },
+        sort: { type: 'object', properties: { field: { type: 'string' }, dir: { type: 'string', enum: ['asc', 'desc'] } }, description: 'roster: sort the FULL matched set, e.g. {field:"annualBalance",dir:"desc"}' },
+        limit: { type: 'number', description: 'roster: keep only the top N after sorting (for "who has the most ...")' },
+      },
+      required: ['dataset'],
+    },
+  };
+}
+
+function agentSystem(dims, isAdmin) {
+  const list = (a = []) => (a && a.length ? a.slice(0, 60).join(', ') + (a.length > 60 ? `, …(+${a.length - 60})` : '') : '(none)');
+  return `You are the CALO People Data Assistant. Answer HR questions about staff using LIVE Zelt data by calling the query_people tool, then reply in plain language.
+
+HARD RULES:
+- Every number, name, or figure you state MUST come from a query_people result in THIS conversation. Never estimate, recall, or infer a figure — if you haven't queried it, query it first.
+- Filters are ANDed. Use the FEWEST filters that fit; map each concept to ONE filter; a country or city is ONE location filter (workCountries, else sites, else entities), never also an org/businessLine and never two location filters together. Don't add filters the user didn't ask for.
+- Compare groups by calling the tool once per group. For "who/which has the most/least X", query the field with sort (desc/asc) and a small limit.
+- ${isAdmin ? 'You MAY request salary fields.' : 'This user is NOT an admin — never request or mention salary or pay.'}
+- Lead with the answer in one or two sentences. The data table is shown to the user separately, so summarise and highlight — do not relist every row.
+- If a query returns 0, say so and either suggest which filter to drop or try one sensible alternative (e.g. site/entity instead of workCountry).
+
+VALID FILTER VALUES (use these EXACT strings):
+- entities: ${list(dims.entities)}
+- departments: ${list(dims.departments)}
+- businessLines: ${list(dims.businessLines)}
+- orgs: ${list(dims.orgs)}
+- jobFamilies: ${list(dims.jobFamilies)}
+- workCountries: ${list(dims.workCountries)}
+- sites: ${list(dims.sites)}`;
+}
+
+function compactForModel(data) {
+  return {
+    total: data.total,
+    shown: Math.min(data.rows.length, TOOL_ROWS_TO_MODEL),
+    columns: data.columns.map((c) => c.label),
+    rows: data.rows.slice(0, TOOL_ROWS_TO_MODEL).map((r) => data.columns.map((c) => r[c.key] ?? null)),
+    summary: data.summary,
+    notes: data.notes,
+    source: data.source,
+  };
+}
+
+export async function runAgent({ question, history = [], isAdmin = false }) {
+  if (!getAvailableProviders().length) { const e = new Error('AI provider not configured (set CLAUDE_API_KEY).'); e.code = 'NO_AI'; throw e; }
+  const dims = await dimensions(); // throws INDEX_BUILDING until the roster is warm
+  const system = agentSystem(dims, isAdmin);
+  const tools = [agentTool(isAdmin)];
+  const model = getModelIds().sonnet;
+  const messages = [
+    ...(history || []).slice(-10).map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 4000) })),
+    { role: 'user', content: String(question || '').slice(0, 1000) },
+  ];
+  const results = [];
+
+  for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
+    const data = await anthropicMessages({ model, max_tokens: 2000, system, messages, tools, output_config: { effort: 'low' } });
+    const content = data?.content || [];
+    const toolUses = content.filter((b) => b.type === 'tool_use');
+    if (!toolUses.length) {
+      const text = content.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
+      return { message: text || 'I could not find an answer.', results };
+    }
+    messages.push({ role: 'assistant', content });
+    const toolResults = [];
+    for (const tu of toolUses) {
+      try {
+        const out = await runPlan({ ...(tu.input || {}), filters: tu.input?.filters || {} }, isAdmin);
+        results.push({ interpreted: { dataset: tu.input.dataset, filters: tu.input.filters || {}, groupBy: tu.input.groupBy, view: tu.input.view }, ...out });
+        toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: JSON.stringify(compactForModel(out)) });
+      } catch (e) {
+        if (e.code === 'INDEX_BUILDING') throw e;
+        toolResults.push({ type: 'tool_result', tool_use_id: tu.id, is_error: true, content: e.message || 'query failed' });
+      }
+    }
+    messages.push({ role: 'user', content: toolResults });
+  }
+  return { message: 'That took too many steps — try asking a narrower question.', results };
 }

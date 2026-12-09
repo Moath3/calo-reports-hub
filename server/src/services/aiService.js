@@ -177,6 +177,36 @@ async function callClaude({
   }
 }
 
+// Raw /v1/messages call returning the unparsed response (content blocks,
+// stop_reason) for the tool-use loop. Same auth/errors as callClaude.
+export async function anthropicMessages(body, { timeout = TIMEOUT_MS } = {}) {
+  const apiKey = process.env.CLAUDE_API_KEY;
+  if (!apiKey) throw new HttpError(503, "Claude is not configured — set CLAUDE_API_KEY in Render → Environment.");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    let res;
+    try {
+      res = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (e.name === "AbortError") throw new HttpError(504, "Claude timed out — try again.");
+      throw new HttpError(502, "Could not reach the Claude API: " + e.message);
+    }
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new HttpError(502, describeClaudeFailure(res.status, errText, body.model), { upstreamStatus: res.status });
+    }
+    return res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Public entry point. `provider` is optional — omit it to let smart
  * routing pick the right model for the `requestType`.

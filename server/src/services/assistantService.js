@@ -2,7 +2,7 @@
 // The AI only PLANS (which dataset + which filters); the server executes the plan
 // deterministically, so every number comes from Zelt, never the model. Salary stays
 // admin-only because the plan runs through runReport's own role scrub.
-import { runReport, runHeadcount, getDimensions } from './zeltReport.js';
+import { runReport, runHeadcount, getDimensions, resolveManager } from './zeltReport.js';
 import { getMobility } from './zeltMobility.js';
 import { callAI, extractJSON, getAvailableProviders, anthropicMessages, getModelIds } from './aiService.js';
 
@@ -14,7 +14,7 @@ const DATASETS = {
 
 const FILTER_KEYS = ['entities', 'departments', 'businessLines', 'orgs', 'jobFamilies', 'workCountries', 'sites'];
 const GROUP_FIELDS = ['businessLine', 'department', 'entity', 'org'];
-const ROSTER_DEFAULT_FIELDS = ['name', 'jobTitle', 'department', 'entity', 'businessLine', 'org', 'accountStatus'];
+const ROSTER_DEFAULT_FIELDS = ['employeeId', 'name', 'jobTitle', 'department', 'entity', 'businessLine', 'org', 'accountStatus'];
 const ROW_CAP = 500;
 
 const cap = (arr) => (arr.length > ROW_CAP ? { rows: arr.slice(0, ROW_CAP), capped: true } : { rows: arr, capped: false });
@@ -112,8 +112,15 @@ function summaryFromAgg(agg) {
 
 async function rosterResult(plan, filters, dropped, isAdmin) {
   const fields = Array.isArray(plan.fields) && plan.fields.length ? plan.fields : ROSTER_DEFAULT_FIELDS;
+  let reportsToNote = null;
+  if (plan.reportsTo) {
+    const mgr = resolveManager(plan.reportsTo);
+    filters = { ...filters, managerIds: [mgr ? mgr.userId : '__none__'] };
+    reportsToNote = mgr ? `Direct reports of ${mgr.name}.` : `Manager "${plan.reportsTo}" not found — check the email or name.`;
+  }
   const res = await runReport({ filters, fields, isAdmin });
   const notes = [];
+  if (reportsToNote) notes.push(reportsToNote);
   if (dropped.length) notes.push(`Ignored unknown filters: ${dropped.join(', ')}`);
   if (res.sensitiveDenied) notes.push('Salary columns hidden (admin only).');
   if (res.count === 0) {
@@ -208,7 +215,8 @@ function agentTool(isAdmin) {
       properties: {
         dataset: { type: 'string', enum: ['roster', 'headcount', 'turnover'] },
         filters: { type: 'object', description: 'Arrays of EXACT dimension values. Keys: entities, departments, businessLines, orgs, jobFamilies, workCountries, sites. A location is ONE of these, never two at once.' },
-        fields: { type: 'array', items: { type: 'string' }, description: 'roster columns, e.g. name, jobTitle, department, entity, businessLine, org, accountStatus, annualBalance, compensatoryBalance' + (isAdmin ? ', salaryMonthly, currency' : '') },
+        fields: { type: 'array', items: { type: 'string' }, description: 'roster columns, e.g. employeeId, name, email, jobTitle, department, entity, businessLine, org, manager, managerEmail, accountStatus, startDate, annualBalance, compensatoryBalance' + (isAdmin ? ', salaryMonthly, currency' : '') + '. Include employeeId/email/manager when the user wants a people list.' },
+        reportsTo: { type: 'string', description: "roster: a manager's work email, employee ID, or full name — returns their DIRECT reports (people whose manager is that person)" },
         groupBy: { type: 'string', enum: GROUP_FIELDS, description: 'roster: return only each group + its count' },
         view: { type: 'string', enum: ['summary', 'leavers', 'byOrg', 'byBusinessLine', 'byDept'], description: 'turnover view' },
         asOf: { type: 'string', description: 'headcount: a 2026 month "2026-MM"' },
@@ -228,6 +236,7 @@ HARD RULES:
 - Every number, name, or figure you state MUST come from a query_people result in THIS conversation. Never estimate, recall, or infer a figure — if you haven't queried it, query it first.
 - Filters are ANDed. Use the FEWEST filters that fit; map each concept to ONE filter; a country or city is ONE location filter (workCountries, else sites, else entities), never also an org/businessLine and never two location filters together. Don't add filters the user didn't ask for.
 - Compare groups by calling the tool once per group. For "who/which has the most/least X", query the field with sort (desc/asc) and a small limit.
+- For "who reports to <person>" / "<person>'s team", query roster with reportsTo set to their work email or full name (returns their direct reports). employeeId, email, manager and managerEmail are roster fields — include them when the user wants a list of people with contact/ID details.
 - ${isAdmin ? 'You MAY request salary fields.' : 'This user is NOT an admin — never request or mention salary or pay.'}
 - Lead with the answer in one or two sentences. The data table is shown to the user separately, so summarise and highlight — do not relist every row.
 - If a query returns 0, say so and either suggest which filter to drop or try one sensible alternative (e.g. site/entity instead of workCountry).

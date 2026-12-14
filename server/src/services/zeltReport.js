@@ -106,10 +106,33 @@ async function fetchRoleDims(userId, roleMap) {
       teamBranch: c['Team/Branch'] || null,
       locationBranch: c['Location/Branch'] || null,
       cityWork: c['City Work'] || null,
+      managerId: eff.managerId ?? null,
     };
   } catch {
     return {}; // best-effort: a per-user miss must not abort the whole index
   }
+}
+
+// Resolve each row's managerId (already on the role record) to the manager's
+// name + email using the roster itself. Direct line only; no extra Zelt calls.
+function resolveManagers(rows) {
+  const byId = new Map(rows.map((r) => [r.userId, r]));
+  for (const r of rows) {
+    const mgr = r.managerId ? byId.get(r.managerId) : null;
+    r.manager = mgr ? mgr.name : null;
+    r.managerEmail = mgr ? mgr.email : null;
+  }
+}
+
+// Find a manager row by work email, employee ID, or full name (case-insensitive).
+export function resolveManager(query) {
+  if (!index.rows || !query) return null;
+  const q = String(query).trim().toLowerCase();
+  const r = index.rows.find((x) =>
+    String(x.email || '').toLowerCase() === q ||
+    String(x.employeeId || '').toLowerCase() === q ||
+    String(x.name || '').toLowerCase() === q);
+  return r ? { userId: r.userId, name: r.name, email: r.email } : null;
 }
 
 async function buildIndex() {
@@ -138,7 +161,7 @@ async function buildIndex() {
           entity: readEntity(u),
           startDate: u.startDate || u?.lifecycle?.startDate || null,
           accountStatus: u.accountStatus || null,
-          email: u.emailAddress || null,   // headcount ghost-filter only; never projected to report output
+          email: u.emailAddress || null,   // ghost-account filter + projectable work-email field
           ...dims,
         };
         index.progress.done++;
@@ -146,6 +169,7 @@ async function buildIndex() {
     };
     await Promise.all(Array.from({ length: ROLE_CONCURRENCY }, worker));
     index.rows = rows.filter(Boolean);
+    resolveManagers(index.rows);
     index.builtAt = Date.now();
   } catch (err) {
     index.error = err.message || String(err);
@@ -296,6 +320,7 @@ export const ALL_FIELDS = [
   'employeeId', 'name', 'department', 'jobTitle', 'site', 'entity',          // core identity
   'businessLine', 'org', 'jobFamily', 'workCountry', 'teamBranch', 'locationBranch', 'cityWork', // canon structure
   'startDate', 'accountStatus', 'lengthOfServiceYears',                      // dates & status
+  'manager', 'managerEmail', 'email',                                        // reporting line + work email (all users)
   'annualBalance', 'compensatoryBalance',                                    // leave balances (all users)
   'salaryMonthly', 'salaryAnnual', 'basicSalary', 'currency', 'age', 'gender', 'nationality', // sensitive (admin)
 ];
@@ -344,7 +369,8 @@ export async function runReport({ filters = {}, fields = [], isAdmin = false }) 
     matchesFilter(r.businessLine, f.businessLines) &&
     matchesFilter(r.org, f.orgs) &&
     matchesFilter(r.jobFamily, f.jobFamilies) &&
-    matchesFilter(r.workCountry, f.workCountries)
+    matchesFilter(r.workCountry, f.workCountries) &&
+    matchesFilter(r.managerId, f.managerIds)
   );
 
   // Clone so we never mutate the cached index with sensitive data.

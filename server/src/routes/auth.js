@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { v4 as uuid } from 'uuid';
-import { getDb } from '../db/database.js';
+import { getDb, getToolsForUser } from '../db/database.js';
 import { generateToken, requireAuth, requireAdmin, BCRYPT_COST } from '../middleware/auth.js';
 import { notifyAdminNewRegistration } from '../services/emailService.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
@@ -109,7 +109,7 @@ router.post('/login', asyncHandler(async (req, res) => {
 
 // GET /api/auth/me
 router.get('/me', requireAuth, (req, res) => {
-  res.json({ user: req.user });
+  res.json({ user: { ...req.user, tools: getToolsForUser(req.user.id) } });
 });
 
 // PUT /api/auth/profile

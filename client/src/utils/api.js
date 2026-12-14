@@ -112,6 +112,18 @@ class ApiClient {
     return this.request('/auth/users');
   }
 
+  async toolAccessList(tool) {
+    return this.request(`/tool-access/${tool}`);
+  }
+
+  async toolAccessGrant(tool, userId) {
+    return this.request(`/tool-access/${tool}`, { method: 'POST', body: JSON.stringify({ userId }) });
+  }
+
+  async toolAccessRevoke(tool, userId) {
+    return this.request(`/tool-access/${tool}/${userId}`, { method: 'DELETE' });
+  }
+
   async toggleUser(userId) {
     return this.request(`/auth/users/${userId}/toggle`, { method: 'PATCH' });
   }

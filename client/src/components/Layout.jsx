@@ -26,6 +26,7 @@ const navGroups = [
   ]},
   { label: 'People tools', items: [
     { to: '/assistant',       icon: 'Sparkles',       label: 'Data Assistant', hrOrAdmin: true },
+    { to: '/sheet-merge',     icon: 'GitMerge',       label: 'Sheet Merge', tool: 'sheet-merge' },
     { to: '/leave-balances',  icon: 'CalendarCheck',  label: 'Leave Balances' },
     { to: '/time-attendance', icon: 'Clock',          label: 'Time & Attendance' },
     { to: '/data-hygiene',    icon: 'ShieldCheck',    label: 'Data Hygiene', hrOrAdmin: true, beta: true },
@@ -192,7 +193,8 @@ export default function Layout() {
           {navGroups.map((g, gi) => {
             const items = g.items.filter(n =>
               (!n.adminOnly || user?.role === 'admin') &&
-              (!n.hrOrAdmin || user?.role === 'admin' || user?.role === 'hr'));
+              (!n.hrOrAdmin || user?.role === 'admin' || user?.role === 'hr') &&
+              (!n.tool || user?.role === 'admin' || (user?.tools || []).includes(n.tool)));
             if (!items.length) return null;
             return (
               <div key={g.label || gi} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>

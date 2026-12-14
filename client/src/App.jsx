@@ -18,6 +18,7 @@ import ZeltReportPage from "./pages/ZeltReportPage";
 import EntityAdminsPage from "./pages/EntityAdminsPage";
 import ActivityPage from "./pages/ActivityPage";
 import AssistantPage from "./pages/AssistantPage";
+import SheetMergePage from "./pages/SheetMergePage";
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -84,6 +85,7 @@ export default function App() {
         <Route path="data-hygiene" element={<HrRoute><ZeltAuditPage /></HrRoute>} />
         <Route path="mobility" element={<HrRoute><MobilityPage /></HrRoute>} />
         <Route path="assistant" element={<HrRoute><AssistantPage /></HrRoute>} />
+        <Route path="sheet-merge" element={<SheetMergePage />} />
         <Route path="entity-admins" element={<HrRoute><EntityAdminsPage /></HrRoute>} />
         <Route path="activity" element={<AdminRoute><ActivityPage /></AdminRoute>} />
       </Route>

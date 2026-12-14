@@ -24,6 +24,7 @@ import zeltRoutes from './routes/zelt.js';
 import tnaRoutes from './routes/timeAttendance.js';
 import otRunRoutes from './routes/otRuns.js';
 import assistantRoutes from './routes/assistant.js';
+import toolAccessRoutes from './routes/toolAccess.js';
 import diagnosticsRoutes from './routes/diagnostics.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -123,6 +124,7 @@ const apiRoutes = [
   ['/api/time-attendance', tnaRoutes],
   ['/api/ot-runs',   otRunRoutes],
   ['/api/assistant', assistantRoutes],
+  ['/api/tool-access', toolAccessRoutes],
   ['/api/diagnostics', diagnosticsRoutes],
 ];
 for (const [path, router] of apiRoutes) app.use(path, router);

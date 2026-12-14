@@ -361,6 +361,12 @@ function initSchema() {
       PRIMARY KEY (user_id, entity)
     );
 
+    CREATE TABLE IF NOT EXISTS tool_access (
+      user_id TEXT,
+      tool_key TEXT,
+      PRIMARY KEY (user_id, tool_key)
+    );
+
     CREATE TABLE IF NOT EXISTS ot_runs (
       id TEXT PRIMARY KEY,
       company TEXT,
@@ -477,6 +483,22 @@ export function setHrEntityAccess(userId, entities) {
   for (const e of entities || []) { const en = String(e || '').trim(); if (en) ins.run(userId, en); }
   persistNow();
   return getHrEntitiesForUser(userId);
+}
+
+// --- Per-user tool access (an allowlist beyond roles; admins pass implicitly) --
+export function listToolAccess(toolKey) {
+  return getDb().prepare('SELECT user_id FROM tool_access WHERE tool_key = ?').all(toolKey).map((r) => r.user_id);
+}
+export function getToolsForUser(userId) {
+  return getDb().prepare('SELECT tool_key FROM tool_access WHERE user_id = ?').all(userId).map((r) => r.tool_key);
+}
+export function grantToolAccess(userId, toolKey) {
+  getDb().prepare('INSERT OR IGNORE INTO tool_access (user_id, tool_key) VALUES (?, ?)').run(userId, toolKey);
+  persistNow();
+}
+export function revokeToolAccess(userId, toolKey) {
+  getDb().prepare('DELETE FROM tool_access WHERE user_id = ? AND tool_key = ?').run(userId, toolKey);
+  persistNow();
 }
 
 // --- Saved OT calculator runs (shared history, draft/final) -------------------
